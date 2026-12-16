@@ -1,14 +1,15 @@
-// PDF : le HTML du devis est imprimé par Microsoft Edge (installé avec Windows 10/11) via puppeteer-core.
-// Autre navigateur : variable CHROME_PATH. Aucune page externe n'est chargée (toutes les requêtes réseau sont bloquées).
+// PDF : le HTML du devis est imprimé par Chrome Headless Shell (fourni par l'installateur, dossier chrome\) via puppeteer-core ;
+// à défaut Microsoft Edge / Chrome installés. Autre navigateur : variable CHROME_PATH. Aucune page externe n'est chargée (toutes les requêtes réseau sont bloquées).
 import fs from 'node:fs';
 import path from 'node:path';
 import puppeteer, { type Browser } from 'puppeteer-core';
-import { paths } from './config.js';
+import { APP_ROOT, paths } from './config.js';
 import { AppError } from './db.js';
 
 function browserPath(): string {
   const cands = [
     process.env.CHROME_PATH || '',
+    path.resolve(APP_ROOT, '..', 'chrome', 'chrome-headless-shell.exe'),
     'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
     'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
@@ -17,16 +18,17 @@ function browserPath(): string {
     '/opt/pw-browsers/chromium/chrome-linux64/chrome',
   ];
   const found = cands.find((p) => p && fs.existsSync(p));
-  if (!found) throw new AppError(500, 'Microsoft Edge introuvable sur le serveur : impossible de créer le PDF');
+  if (!found) throw new AppError(500, 'Navigateur PDF introuvable sur le serveur (dossier chrome ou Microsoft Edge)');
   return found;
 }
 
 let browser: Promise<Browser> | null = null;
 function getBrowser(): Promise<Browser> {
   if (!browser) {
+    const exe = browserPath();
     browser = puppeteer.launch({
-      executablePath: browserPath(),
-      headless: true,
+      executablePath: exe,
+      headless: /headless[-_]shell/i.test(exe) ? 'shell' : true,
       userDataDir: path.join(paths.tmp, 'pdf-profile'),
       args: ['--no-sandbox', '--disable-gpu', '--disable-extensions', '--no-first-run', '--disable-dev-shm-usage', '--font-render-hinting=none'],
     }).then((b) => { b.on('disconnected', () => { browser = null; }); return b; })

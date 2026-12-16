@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Devis23 — construit les deux installateurs Windows (fonctionne sous Linux ou dans GitHub Actions, avec makensis).
-#   out/dist/Devis23-Server-Setup-<v>.exe : serveur complet (PostgreSQL 18 + Node.js 22 + base + interface)
+#   out/dist/Devis23-Server-Setup-<v>.exe : serveur complet (PostgreSQL 18 + Node.js 22 + base + interface + navigateur PDF)
 #   out/dist/Devis23-Setup-<v>.exe        : postes des employés (léger)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -36,6 +36,16 @@ if [ ! -d "$CACHE/pgsql/bin" ]; then
   rm -f "$CACHE"/pgsql/bin/wx*.dll "$CACHE"/pgsql/bin/testplug.dll
 fi
 
+# Navigateur d'impression PDF (Chrome Headless Shell, version de puppeteer-core) : fonctionne en service SYSTEM,
+# ce que Microsoft Edge refuse. Empreinte SHA-256 vérifiée.
+CHS_VERSION=148.0.7778.97; CHS_SHA256=70b6d361c919a1629df580ad0e120f6af8fb5abc25763d2bac739d9f049de9cd
+if [ ! -f "$CACHE/chs-$CHS_VERSION/chrome-headless-shell.exe" ]; then
+  curl -fsSL "https://storage.googleapis.com/chrome-for-testing-public/$CHS_VERSION/win64/chrome-headless-shell-win64.zip" -o "$CACHE/chs.zip"
+  echo "$CHS_SHA256  $CACHE/chs.zip" | sha256sum -c -
+  rm -rf "$CACHE/chs-tmp" "$CACHE/chs-$CHS_VERSION"; mkdir -p "$CACHE/chs-tmp"
+  unzip -q -o "$CACHE/chs.zip" -d "$CACHE/chs-tmp" && mv "$CACHE/chs-tmp/chrome-headless-shell-win64" "$CACHE/chs-$CHS_VERSION" && rm -rf "$CACHE/chs-tmp" "$CACHE/chs.zip"
+fi
+
 # Visual C++ 2015-2022 x64 (requis par PostgreSQL : sans lui initdb échoue avec 0xC0000135 sur un Windows « nu »)
 if [ ! -f "$CACHE/vc_redist.x64.exe" ]; then
   curl -fsSL "https://aka.ms/vs/17/release/vc_redist.x64.exe" -o "$CACHE/vc_redist.tmp"
@@ -46,7 +56,7 @@ fi
 # ---------------------------------------------------------------- serveur (TypeScript → dist, dépendances de production)
 (cd server && npm ci --no-audit --no-fund >/dev/null && npx tsc -p tsconfig.json)
 B=$OUT/bundle
-mkdir -p "$B/server" "$B/client" "$B/database" "$B/setup" "$B/node" "$B/pgsql" "$B/launcher" "$B/updates/client"
+mkdir -p "$B/chrome" "$B/server" "$B/client" "$B/database" "$B/setup" "$B/node" "$B/pgsql" "$B/launcher" "$B/updates/client"
 cp -r server/dist server/package.json server/package-lock.json "$B/server/"
 rm -rf "$B/server/dist/test"
 (cd "$B/server" && npm ci --omit=dev --no-audit --no-fund >/dev/null && rm -f package-lock.json)
@@ -54,6 +64,7 @@ if find "$B/server/node_modules" -name '*.node' | grep -q .; then echo "module n
 cp -r client/public "$B/client/"
 cp database/0*.sql "$B/database/"
 cp "$CACHE/node.exe" "$B/node/"
+cp -r "$CACHE/chs-$CHS_VERSION/." "$B/chrome/"
 cp -r "$CACHE/pgsql/bin" "$CACHE/pgsql/lib" "$CACHE/pgsql/share" "$B/pgsql/"
 cp installer/icon.ico "$B/" ; cp installer/icon.ico "$OUT/"
 # scripts PowerShell : UTF-8 avec BOM (lu correctement par Windows PowerShell 5.1)

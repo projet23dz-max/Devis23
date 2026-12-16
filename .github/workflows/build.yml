@@ -40,7 +40,7 @@ jobs:
         with: { node-version: 22 }
       - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis >/dev/null
       - uses: actions/cache@v4
-        with: { path: .build-cache, key: win-bin-pg18.7-node22-vc-v2 }
+        with: { path: .build-cache, key: win-bin-pg18.7-node22-vc-chs148-v3 }
       - run: scripts/build-windows.sh && mkdir -p dist && cp out/dist/* dist/
       # 2.0.28 : transmission des .exe aux tâches suivantes par le cache (le quota des « artifacts » était plein)
       - uses: actions/cache/save@v4
@@ -74,12 +74,12 @@ jobs:
           $c = Invoke-RestMethod "$B/api/rpc/client_save" -Method Post -ContentType $J -Headers $H -Body ([Text.Encoding]::UTF8.GetBytes('{"name":"Client Windows · زبون","phone":"0555123456"}'))
           $q = Invoke-RestMethod "$B/api/rpc/quote_save" -Method Post -ContentType $J -Headers $H -Body ([Text.Encoding]::UTF8.GetBytes("{`"client_id`":$($c.id),`"objet`":`"Essai Windows`",`"options`":[{`"lines`":[{`"name`":`"Caméra`",`"qty`":4,`"price`":8500},{`"name`":`"تركيب`",`"qty`":1,`"price`":5000}]}]}"))
           if ($q.version.options[0].ttc -ne 46410) { throw "TTC : $($q.version.options[0].ttc)" }
-          # PDF par Microsoft Edge (comme sur le serveur du client)
+          # PDF par le navigateur fourni (comme sur le serveur du client)
           Invoke-WebRequest "$B/api/quotes/$($q.id)/pdf" -Method Post -Headers $H -OutFile pdf-test.pdf -UseBasicParsing
           $pdf = [IO.File]::ReadAllBytes("$PWD\pdf-test.pdf"); $txt = [Text.Encoding]::ASCII.GetString($pdf)
           if ($txt.Substring(0, 5) -ne '%PDF-') { throw 'PDF invalide' }
           if ($txt -notmatch 'FontFile2' -or $txt -notmatch 'NotoSansArabic' -or $txt -notmatch 'Inter') { throw 'polices non intégrées au PDF' }
-          Write-Host "PDF Edge : $($pdf.Length) octets, polices intégrées"
+          Write-Host "PDF : $($pdf.Length) octets, polices intégrées"
           $bk = Invoke-RestMethod "$B/api/backup/now" -Method Post -Headers $H
           Write-Host "Sauvegarde $($bk.file_name) ($($bk.size) octets)"
           Invoke-RestMethod "$B/api/rpc/client_save" -Method Post -ContentType $J -Headers $H -Body '{"name":"After backup"}' | Out-Null

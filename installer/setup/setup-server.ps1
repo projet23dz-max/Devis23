@@ -158,9 +158,8 @@ try {
   New-NetFirewallRule -DisplayName "Devis23 API (LAN)" -Direction Inbound -Protocol TCP -LocalPort $ApiPort -Profile Private, Domain -Action Allow | Out-Null
   New-NetFirewallRule -DisplayName "Devis23 API (Tailscale)" -Direction Inbound -Protocol TCP -LocalPort $ApiPort -RemoteAddress "100.64.0.0/10" -Action Allow | Out-Null
 
-  Step "Microsoft Edge (PDF)"
-  $edge = @("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe", "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-  if ($edge) { Write-Host "Edge : $edge" } else { Write-Host "ATTENTION : Microsoft Edge introuvable : les PDF ne pourront pas être créés tant qu'Edge n'est pas installé." }
+  Step "Navigateur PDF"
+  if (-not (Test-Path (Join-Path $Root "chrome\chrome-headless-shell.exe"))) { throw "Navigateur PDF absent de l'installation (dossier chrome)" }
 
   Step "Vérification"
   $h = $null
