@@ -1,0 +1,156 @@
+name: Devis23 — tests et installateurs Windows
+
+# À chaque envoi : tests (base + serveur), construction des deux .exe, test d'installation réelle sur Windows.
+# Étiquette v* (ex. v2.0.1) : publication d'une Release (utilisée par la mise à jour automatique du serveur).
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Tests (PostgreSQL 18, Node.js 22)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env: { PGHOST: localhost, PGUSER: postgres, PGPASSWORD: postgres }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Base de données — règles et permissions
+        run: scripts/test-db.sh
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq poppler-utils >/dev/null
+      - name: Serveur — compilation + essai API (devis, PDF avec polices intégrées, sauvegarde, restauration) + calculs écran = base
+        run: CHROME_PATH=$(which google-chrome || which chromium) scripts/test-api.sh
+
+  build:
+    name: Installateurs Windows (.exe)
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis >/dev/null
+      - uses: actions/cache@v4
+        with: { path: .build-cache, key: win-bin-pg18.7-node22-vc-v2 }
+      - run: scripts/build-windows.sh && mkdir -p dist && cp out/dist/* dist/
+      # 2.0.28 : transmission des .exe aux tâches suivantes par le cache (le quota des « artifacts » était plein)
+      - uses: actions/cache/save@v4
+        with: { path: dist, key: "dv-dist-${{ github.sha }}-${{ github.run_attempt }}", enableCrossOsArchive: true }
+      - uses: actions/upload-artifact@v4
+        continue-on-error: true
+        with: { name: Devis23-Windows, path: out/dist/*, retention-days: 3 }
+
+  windows-install:
+    name: Test d'installation réelle (Windows)
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/cache/restore@v4
+        with: { path: dist, key: "dv-dist-${{ github.sha }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - name: Installer, utiliser, sauvegarder, restaurer, mettre à jour
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = (Get-ChildItem dist\Devis23-Server-Setup-*.exe).FullName
+          $p = Start-Process $exe -ArgumentList '/S' -Wait -PassThru
+          Get-ChildItem C:\Devis23\logs\install-*.log | Get-Content -Tail 25
+          if ($p.ExitCode -ne 0) { throw "installation : code $($p.ExitCode)" }
+          $B = 'http://127.0.0.1:4710'
+          $h = Invoke-RestMethod "$B/api/health"; if ($h.app -ne 'Devis23') { throw 'santé' }
+          $l = Invoke-RestMethod "$B/api/login" -Method Post -ContentType 'application/json' -Body '{"username":"admin","password":"Admin@2026"}'
+          if (-not $l.must_change_pw) { throw 'changement de mot de passe attendu' }
+          $t = (Invoke-RestMethod "$B/api/change-password" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $($l.token)" } -Body '{"old":"Admin@2026","new":"WinTest2026"}').token
+          $H = @{ Authorization = "Bearer $t" }
+          $J = 'application/json; charset=utf-8'
+          $c = Invoke-RestMethod "$B/api/rpc/client_save" -Method Post -ContentType $J -Headers $H -Body ([Text.Encoding]::UTF8.GetBytes('{"name":"Client Windows · زبون","phone":"0555123456"}'))
+          $q = Invoke-RestMethod "$B/api/rpc/quote_save" -Method Post -ContentType $J -Headers $H -Body ([Text.Encoding]::UTF8.GetBytes("{`"client_id`":$($c.id),`"objet`":`"Essai Windows`",`"options`":[{`"lines`":[{`"name`":`"Caméra`",`"qty`":4,`"price`":8500},{`"name`":`"تركيب`",`"qty`":1,`"price`":5000}]}]}"))
+          if ($q.version.options[0].ttc -ne 46410) { throw "TTC : $($q.version.options[0].ttc)" }
+          # PDF par Microsoft Edge (comme sur le serveur du client)
+          Invoke-WebRequest "$B/api/quotes/$($q.id)/pdf" -Method Post -Headers $H -OutFile pdf-test.pdf -UseBasicParsing
+          $pdf = [IO.File]::ReadAllBytes("$PWD\pdf-test.pdf"); $txt = [Text.Encoding]::ASCII.GetString($pdf)
+          if ($txt.Substring(0, 5) -ne '%PDF-') { throw 'PDF invalide' }
+          if ($txt -notmatch 'FontFile2' -or $txt -notmatch 'NotoSansArabic' -or $txt -notmatch 'Inter') { throw 'polices non intégrées au PDF' }
+          Write-Host "PDF Edge : $($pdf.Length) octets, polices intégrées"
+          $bk = Invoke-RestMethod "$B/api/backup/now" -Method Post -Headers $H
+          Write-Host "Sauvegarde $($bk.file_name) ($($bk.size) octets)"
+          Invoke-RestMethod "$B/api/rpc/client_save" -Method Post -ContentType $J -Headers $H -Body '{"name":"After backup"}' | Out-Null
+          $r = Invoke-RestMethod "$B/api/backup/restore" -Method Post -ContentType 'application/json' -Headers $H -Body (@{ name = $bk.file_name; confirm = 'RESTORE' } | ConvertTo-Json)
+          $t = (Invoke-RestMethod "$B/api/login" -Method Post -ContentType 'application/json' -Body '{"username":"admin","password":"WinTest2026"}').token
+          $n = (Invoke-RestMethod "$B/api/rpc/clients_list" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $t" } -Body '{}').Count
+          if ($n -ne 1) { throw "restauration : $n clients au lieu de 1" }
+          $u = Invoke-RestMethod "$B/api/updates/client"; Write-Host "Postes : $($u.version) $($u.file)"
+          # mise à jour = réinstallation silencieuse : les données doivent rester
+          $p = Start-Process $exe -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "réinstallation : code $($p.ExitCode)" }
+          $t = (Invoke-RestMethod "$B/api/login" -Method Post -ContentType 'application/json' -Body '{"username":"admin","password":"WinTest2026"}').token
+          $n = (Invoke-RestMethod "$B/api/rpc/clients_list" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $t" } -Body '{}').Count
+          if ($n -ne 1) { throw "données perdues après mise à jour" }
+          Get-Service Devis23-PostgreSQL | Format-List Name, Status, StartType
+          # mise à jour depuis l'application : EXACTEMENT le code du serveur (updates.js launchInstaller :
+          # node → schtasks.exe /Create /XML + /Run → tâche SYSTEM → run-update.ps1 -Run → installateur /S)
+          New-Item -ItemType Directory -Force C:\Devis23\updates\server | Out-Null
+          Copy-Item $exe C:\Devis23\updates\server\
+          $env:UPD_FILE = Join-Path C:\Devis23\updates\server (Split-Path $exe -Leaf)
+          & "C:\Program Files\Devis23\node\node.exe" --input-type=module -e "const u = await import('file:///C:/Program%20Files/Devis23/server/dist/updates.js'); await u.launchInstaller(process.env.UPD_FILE); process.exit(0);"
+          if ($LASTEXITCODE -ne 0) { Get-Content C:\Devis23\logs\update-launch.log; throw "launchInstaller : code $LASTEXITCODE" }
+          Get-Content C:\Devis23\logs\update-launch.log
+          $res = $null
+          for ($i = 0; $i -lt 120; $i++) { Start-Sleep 5; if (Test-Path C:\Devis23\logs\update-result.json) { $res = Get-Content C:\Devis23\logs\update-result.json -Raw | ConvertFrom-Json; break } }
+          Get-ChildItem C:\Devis23\logs\update-*.log | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_ -Tail 30 }
+          Get-ScheduledTaskInfo -TaskName 'Devis23 - Mise a jour' | Format-List LastRunTime, LastTaskResult
+          if (-not $res -or -not $res.ok) { Get-ChildItem C:\Devis23\logs\install-*.log | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 40; throw "mise à jour depuis l'application : $($res.message)" }
+          $h = $null; for ($i = 0; $i -lt 60; $i++) { try { $h = Invoke-RestMethod "$B/api/health"; if ($h.ok) { break } } catch { }; Start-Sleep 2 }
+          if (-not $h.ok) { throw 'serveur absent après la mise à jour depuis l''application' }
+          $t = (Invoke-RestMethod "$B/api/login" -Method Post -ContentType 'application/json' -Body '{"username":"admin","password":"WinTest2026"}').token
+          $n = (Invoke-RestMethod "$B/api/rpc/clients_list" -Method Post -ContentType 'application/json' -Headers @{ Authorization = "Bearer $t" } -Body '{}').Count
+          if ($n -ne 1) { throw "données perdues après la mise à jour depuis l'application" }
+          Write-Host "Mise à jour depuis l'application : OK ($($h.version))"
+          # poste employé (installation silencieuse par utilisateur)
+          $c = (Get-ChildItem dist\Devis23-Setup-*.exe).FullName
+          $p = Start-Process $c -ArgumentList '/S' -Wait -PassThru
+          if (-not (Test-Path "$env:LOCALAPPDATA\Programs\Devis23\Devis23.ps1")) { throw 'poste : lanceur absent' }
+          # syntaxe de tous les scripts PowerShell livrés (lanceur, installation, mise à jour) dans Windows PowerShell 5.1
+          Get-ChildItem "$env:LOCALAPPDATA\Programs\Devis23\Devis23.ps1", "C:\Program Files\Devis23\setup\*.ps1", "C:\Program Files\Devis23\launcher\*.ps1" | ForEach-Object {
+            $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e)
+            if ($e) { $e | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" }; throw "erreur de syntaxe : $($_.Name)" }
+          }
+          Write-Host 'OK : installation, utilisation, sauvegarde, restauration, mise à jour'
+
+  release:
+    name: Publier la version (dépôt public des versions)
+    # Mises à jour automatiques (demande du propriétaire). Chaque envoi sur main dont la version
+    # (server/package.json) n'est pas encore publiée → Release vX.Y.Z dans le dépôt PUBLIC des versions,
+    # après tests + test d'installation réelle sur Windows. Le code reste dans ce dépôt privé.
+    # Secret requis (une seule fois) : RELEASES_TOKEN = jeton avec « Contents: Read and write » sur ce dépôt public.
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: windows-install
+    runs-on: ubuntu-latest
+    env: { RELEASES_REPO: projet23dz-max/devis23-releases }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        with: { path: dist, key: "dv-dist-${{ github.sha }}-${{ github.run_attempt }}", enableCrossOsArchive: true, fail-on-cache-miss: true }
+      - env: { GH_TOKEN: "${{ secrets.RELEASES_TOKEN }}" }
+        run: |
+          if [ -z "$GH_TOKEN" ]; then echo "::warning::Secret RELEASES_TOKEN manquant : version non publiée (voir docs/README.md)"; exit 0; fi
+          V="v$(node -p "require('./server/package.json').version")"
+          # GitHub refuse une version dans un dépôt vide : y créer un README la première fois
+          if ! gh api "repos/$RELEASES_REPO/commits?per_page=1" >/dev/null 2>&1; then
+            gh api -X PUT "repos/$RELEASES_REPO/contents/README.md" -f message="Devis23 : versions publiées" \
+              -f content="$(printf '# Devis23\n\nVersions publiées automatiquement (installateurs Windows). Les mises à jour sont lues ici par le serveur Devis23.\n' | base64 -w0)" >/dev/null
+          fi
+          if gh release view "$V" --repo "$RELEASES_REPO" >/dev/null 2>&1; then
+            echo "$V déjà publiée : fichiers remplacés"; gh release upload "$V" dist/* --repo "$RELEASES_REPO" --clobber
+            gh release edit "$V" --repo "$RELEASES_REPO" --draft=false --latest
+          else
+            gh release create "$V" dist/* --repo "$RELEASES_REPO" --title "Devis23 $V" --notes "Devis23-Server-Setup : serveur (PostgreSQL 18 inclus). Devis23-Setup : postes des employés. Construit depuis ${GITHUB_SHA:0:7}."
+          fi

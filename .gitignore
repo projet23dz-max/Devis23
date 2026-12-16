@@ -1,0 +1,11 @@
+node_modules/
+server/dist/
+server/.env
+*.env
+.env
+data/
+out/
+.build-cache/
+*.dv23b
+*.cp2b
+*.log
