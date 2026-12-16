@@ -78,8 +78,12 @@ jobs:
           Invoke-WebRequest "$B/api/quotes/$($q.id)/pdf" -Method Post -Headers $H -OutFile pdf-test.pdf -UseBasicParsing
           $pdf = [IO.File]::ReadAllBytes("$PWD\pdf-test.pdf"); $txt = [Text.Encoding]::ASCII.GetString($pdf)
           if ($txt.Substring(0, 5) -ne '%PDF-') { throw 'PDF invalide' }
-          if ($txt -notmatch 'FontFile2' -or $txt -notmatch 'NotoSansArabic' -or $txt -notmatch 'Inter') { throw 'polices non intégrées au PDF' }
-          Write-Host "PDF : $($pdf.Length) octets, polices intégrées"
+          # les noms des polices sont dans des flux compressés : leur intégration est vérifiée par pdffonts (tâche Linux) ;
+          # ici : un PDF avec polices intégrées pèse plus de 30 Ko
+          if ($pdf.Length -lt 30000) { throw "PDF trop petit ($($pdf.Length) octets) : polices absentes ?" }
+          $q2 = Invoke-RestMethod "$B/api/rpc/quote_get" -Method Post -ContentType $J -Headers $H -Body "{`"id`":$($q.id)}"
+          if ($q2.status -ne 'sent' -or -not $q2.number) { throw "statut après PDF : $($q2.status)" }
+          Write-Host "PDF : $($pdf.Length) octets, devis $($q2.number)"
           $bk = Invoke-RestMethod "$B/api/backup/now" -Method Post -Headers $H
           Write-Host "Sauvegarde $($bk.file_name) ($($bk.size) octets)"
           Invoke-RestMethod "$B/api/rpc/client_save" -Method Post -ContentType $J -Headers $H -Body '{"name":"After backup"}' | Out-Null
