@@ -116,6 +116,7 @@ CREATE OR REPLACE FUNCTION dv.default_prefs() RETURNS jsonb LANGUAGE sql IMMUTAB
     'payment_method', 'virement',
     'payment_methods', jsonb_build_array('especes', 'cheque', 'virement', 'versement'),
     'devis_show_legal', true,       -- devis / bon : afficher RC, NIF… par défaut (modifiable sur chaque devis)
+    'proforma_show_legal', true,    -- facture proforma : idem (modifiable sur chaque proforma) ; la facture les affiche toujours
     -- droit de timbre sur les factures payées en espèces (barème modifiable : vérifiez-le avec votre comptable)
     'timbre', jsonb_build_object('enabled', true, 'min', 0, 'max', 0, 'tiers', jsonb_build_array(
         jsonb_build_object('upto', 300, 'per100', 0, 'fixed', 0),

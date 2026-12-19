@@ -141,7 +141,7 @@ export function renderQuote(q: any, s: any, logo: { mime: string; data: string }
   const v = q.version; const type = q.doc_type || 'devis';
   const c = { ...(s.company || {}), ...(v.company || {}) };   // copie figée à l'émission si elle existe
   const cl = v.client || {};
-  const showLegal = type !== 'devis' || v.show_legal !== false;
+  const showLegal = type === 'facture' || v.show_legal !== false;   // devis et proforma : au choix ; facture : toujours
   const L = effectiveLayout(rawLayout, type, showLegal);
   const F = L.fields;
   const many = v.options.length > 1;
