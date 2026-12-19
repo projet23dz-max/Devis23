@@ -42,6 +42,31 @@ ST=$(curl -sf -XPOST $B/api/rpc/quote_get "${H[@]}" -d "{\"id\":$Q}" | j .status
 printf '\x89PNG\r\n\x1a\n0000IHDR' > "$D/logo.png"; printf 'GIF89a' > "$D/x.png"
 curl -sf -XPUT $B/api/logo -H "authorization: Bearer $T" -H 'content-type: application/octet-stream' --data-binary @"$D/logo.png" >/dev/null || die "logo PNG refusé"
 code=$(curl -s -o /dev/null -w '%{http_code}' -XPUT $B/api/logo -H "authorization: Bearer $T" -H 'content-type: application/octet-stream' --data-binary @"$D/x.png"); [ "$code" = 422 ] || die "faux PNG accepté"
+# --- v1.1 : 2e entreprise (en-tête X-Company), proforma -> facture, paiement, mise en page
+CO2=$(curl -sf -XPOST $B/api/rpc/company_save "${H[@]}" -d '{"name":"EURL Deux","rc":"RC2","nif":"NIF2","address":"Annaba"}' | j .id)
+H2=("${H[@]}" -H "x-company: $CO2")
+NM=$(curl -sf -XPOST $B/api/rpc/settings_get "${H2[@]}" -d '{}' | j .company.name); [ "$NM" = "EURL Deux" ] || die "X-Company : $NM"
+curl -sf -XPOST $B/api/rpc/settings_set "${H2[@]}" -d '{"company":{"name":"EURL Deux","rc":"RC2","nif":"NIF2","address":"Annaba"}}' >/dev/null
+P=$(curl -sf -XPOST $B/api/rpc/quote_save "${H2[@]}" -d "{\"doc_type\":\"proforma\",\"client_id\":$C,\"objet\":\"Fibre\",\"options\":[{\"lines\":[{\"name\":\"Fibre\",\"qty\":2,\"price\":1000}]}]}" | j .id)
+curl -sf -XPOST "$B/api/quotes/$P/pdf" "${H2[@]}" -D "$D/h2" -o "$D/p.pdf" || die "PDF proforma"
+grep -qi 'filename="Proforma-PF-[0-9]*-0001' "$D/h2" || die "nom proforma : $(grep -i disposition "$D/h2")"
+curl -sf -XPOST $B/api/rpc/user_save "${H[@]}" -d '{"username":"emp1","full_name":"Employé Un","password":"Emp1Pass2026","companies":[1],"perms":{"devis.edit":true,"see.amounts":true}}' >/dev/null || die "création employé"
+TE=$(curl -sf -XPOST $B/api/login -H 'content-type: application/json' -d '{"username":"emp1","password":"Emp1Pass2026"}' | j .token)
+TE=$(curl -sf -XPOST $B/api/change-password -H "authorization: Bearer $TE" -H 'content-type: application/json' -d '{"old":"Emp1Pass2026","new":"Emp1Pass2027"}' | j .token)
+code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST $B/api/rpc/quote_get -H "authorization: Bearer $TE" -H 'content-type: application/json' -d "{\"id\":$P}"); [ "$code" = 404 ] || die "proforma de l'entreprise 2 visible par un employé de l'entreprise 1 ($code)"
+code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST $B/api/rpc/settings_get -H "authorization: Bearer $TE" -H "x-company: $CO2" -H 'content-type: application/json' -d '{}'); [ "$code" = 403 ] || die "X-Company d'une entreprise non autorisée accepté ($code)"
+code=$(curl -s -o /dev/null -w '%{http_code}' -XPOST $B/api/layout/preview -H "authorization: Bearer $TE" -H 'content-type: application/json' -d '{}'); [ "$code" = 403 ] || die "aperçu de mise en page sans droit ($code)"
+FA=$(curl -sf -XPOST $B/api/rpc/quote_convert "${H2[@]}" -d "{\"id\":$P,\"payment_method\":\"especes\",\"payment_days\":30}" | j .id)
+FQ=$(curl -sf -XPOST $B/api/rpc/quote_get "${H2[@]}" -d "{\"id\":$FA}")
+FN=$(echo "$FQ" | j .number); [[ "$FN" == F-*-0001 ]] || die "numéro facture : $FN"
+NET=$(echo "$FQ" | j .version.options[0].net); [ "$NET" = 2381 ] || die "net à payer (timbre) : $NET"
+curl -sf -XPOST "$B/api/quotes/$FA/pdf" "${H2[@]}" -D "$D/h3" -o "$D/f.pdf" || die "PDF facture"
+grep -qi 'filename="Facture-F-[0-9]*-0001' "$D/h3" || die "nom facture : $(grep -i disposition "$D/h3")"
+curl -sf "$B/api/quotes/$FA/html" "${H2[@]}" | grep -q 'Net à payer' || die "facture : net à payer absent"
+curl -sf -XPOST $B/api/rpc/payment_add "${H2[@]}" -d "{\"quote_id\":$FA,\"amount\":1000,\"method\":\"especes\"}" >/dev/null || die "paiement"
+STP=$(curl -sf -XPOST $B/api/rpc/quote_get "${H2[@]}" -d "{\"id\":$FA}" | j .pay.state); [ "$STP" = partial ] || die "état paiement : $STP"
+curl -sf -XPOST $B/api/layout/preview "${H2[@]}" -d '{"doc_type":"devis","layout":{"title":"BON","columns":[{"id":"designation","label":"Article","show":true},{"id":"x1","label":"Garantie","show":true,"width":20},{"id":"qty","label":"Qté","show":true,"width":14},{"id":"total","label":"Montant","show":true,"width":30}],"blocks":[{"id":"header","show":true},{"id":"lines","show":true},{"id":"text1","show":true,"title":"Note <b>","text":"Merci"}]}}' > "$D/lp.html" || die "aperçu mise en page"
+grep -q '<h2>BON</h2>' "$D/lp.html" && grep -q 'Garantie' "$D/lp.html" && grep -q 'Note &lt;b&gt;' "$D/lp.html" || die "aperçu mise en page : contenu"
 F=$(curl -sf -XPOST $B/api/backup/now "${H[@]}" | j .file_name)
 curl -sf -XPOST $B/api/rpc/client_save "${H[@]}" -d '{"name":"Après sauvegarde"}' >/dev/null
 curl -sf -XPOST $B/api/backup/restore "${H[@]}" -d "{\"name\":\"$F\",\"confirm\":\"RESTORE\"}" >/dev/null || die "restauration"
@@ -51,4 +76,4 @@ N=$(curl -sf -XPOST $B/api/rpc/clients_list "${H[@]}" -d '{}' | j .length); [ "$
 NUM=$(curl -sf -XPOST $B/api/rpc/quote_get "${H[@]}" -d "{\"id\":$Q}" | j .number); [[ "$NUM" == D-*-0001 ]] || die "restauration : devis $NUM"
 curl -sf $B/ | grep -q 'js/app.js' || die "interface"
 TEST_DB=$DB node scripts/test-calc.mjs
-echo "API OK (connexion, droits, devis, aperçu, PDF avec polices intégrées, logo vérifié par contenu, sauvegarde chiffrée, restauration, interface)"
+echo "API OK (connexion, 2e entreprise, proforma -> facture avec timbre, paiement, aperçu de mise en page, droits, devis, aperçu, PDF avec polices intégrées, logo vérifié par contenu, sauvegarde chiffrée, restauration, interface)"

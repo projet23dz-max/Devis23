@@ -200,7 +200,7 @@ BEGIN
   IF length(p ->> 'name') > 200 THEN PERFORM dv.err('DV422', 'Nom trop long'); END IF;
   FOREACH k IN ARRAY dv.company_info_keys() LOOP
     IF length(coalesce(p ->> k, '')) > 200 THEN PERFORM dv.err('DV422', 'Texte trop long : ' || k); END IF;
-    v_info := v_info || jsonb_build_object(k, coalesce(btrim(p ->> k), ''));
+    IF p ? k THEN v_info := v_info || jsonb_build_object(k, coalesce(btrim(p ->> k), '')); END IF;
   END LOOP;
   IF v_id IS NULL THEN
     IF NOT dv.is_admin(v_uid) THEN PERFORM dv.err('DV403', 'Seul l''administrateur peut ajouter une entreprise'); END IF;

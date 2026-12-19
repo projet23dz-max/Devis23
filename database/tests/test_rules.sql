@@ -199,6 +199,9 @@ SELECT pg_temp.ok('entreprise n° 1 : reprise des réglages', (SELECT name FROM 
 SELECT pg_temp.ok('me : entreprise de travail par défaut = 1', (api.me('{}') ->> 'company_id')::int = 1);
 SELECT pg_temp.put('co2', (api.company_save('{"name":"EURL Fibre Est","rc":"23B0999","nif":"0998877","address":"Cité 5 Juillet","forme":"EURL","capital":"100 000 DA"}') ->> 'id')::int);
 SELECT pg_temp.ok('2e entreprise créée', pg_temp.id('co2') = 2);
+SELECT api.company_save(jsonb_build_object('id', pg_temp.id('co2'), 'name', 'EURL Fibre Est', 'archived', true));
+SELECT pg_temp.ok('archiver une entreprise garde ses informations', (SELECT archived AND info ->> 'rc' = '23B0999' AND info ->> 'forme' = 'EURL' FROM dv.companies WHERE id = pg_temp.id('co2')));
+SELECT api.company_save(jsonb_build_object('id', pg_temp.id('co2'), 'name', 'EURL Fibre Est', 'archived', false));
 SELECT pg_temp.co(pg_temp.id('co2'));
 SELECT pg_temp.ok('réglages séparés : entreprise 2', api.settings_get('{}') -> 'company' ->> 'name' = 'EURL Fibre Est' AND (api.settings_get('{}') ->> 'company_id')::int = 2);
 SELECT pg_temp.ok('clients partagés par défaut : client de l''entreprise 1 visible', jsonb_array_length(api.clients_list('{"q":"benali"}')) = 1);
