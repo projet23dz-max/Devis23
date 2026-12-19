@@ -227,7 +227,16 @@ SELECT pg_temp.put('p1', (api.quote_save(jsonb_build_object('client_id', pg_temp
   'options', jsonb_build_array(
      jsonb_build_object('title', 'Standard', 'lines', jsonb_build_array(jsonb_build_object('name', 'Fibre', 'qty', 1000, 'price', 100))),
      jsonb_build_object('title', 'Premium', 'lines', jsonb_build_array(jsonb_build_object('name', 'Fibre armée', 'qty', 1000, 'price', 150)))))) ->> 'id')::int);
-SELECT pg_temp.ok('proforma : infos légales toujours affichées', (SELECT show_legal FROM dv.quote_versions WHERE quote_id = pg_temp.id('p1')));
+SELECT pg_temp.ok('proforma : infos légales masquables', (SELECT show_legal = false FROM dv.quote_versions WHERE quote_id = pg_temp.id('p1')));
+SELECT pg_temp.put('px1', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c3'), 'doc_type', 'proforma',
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1)))))) ->> 'id')::int);
+SELECT pg_temp.ok('proforma : infos légales affichées par défaut (réglage de l''entreprise)', (SELECT show_legal FROM dv.quote_versions WHERE quote_id = pg_temp.id('px1')));
+SELECT api.settings_set('{"proforma_show_legal":false}');
+SELECT pg_temp.put('px2', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c3'), 'doc_type', 'proforma',
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1)))))) ->> 'id')::int);
+SELECT pg_temp.ok('proforma : réglage « masquer par défaut » respecté', (SELECT show_legal = false FROM dv.quote_versions WHERE quote_id = pg_temp.id('px2')));
+SELECT api.settings_set('{"proforma_show_legal":true}');
+SELECT api.quote_delete(jsonb_build_object('id', id)) FROM dv.quotes WHERE doc_type = 'proforma' AND id <> pg_temp.id('p1');
 SELECT pg_temp.ok('proforma : numérotation PF-AAAA-0001', api.quote_issue(jsonb_build_object('id', pg_temp.id('p1'))) ->> 'number' = 'PF-' || pg_temp.y() || '-0001');
 SELECT pg_temp.ok('liste : filtrée par entreprise et par type', jsonb_array_length(api.quotes_list('{"type":"proforma"}') -> 'items') = 1
   AND jsonb_array_length(api.quotes_list('{}') -> 'items') = 2);

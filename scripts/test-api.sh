@@ -75,5 +75,6 @@ H=(-H "authorization: Bearer $T" -H 'content-type: application/json')
 N=$(curl -sf -XPOST $B/api/rpc/clients_list "${H[@]}" -d '{}' | j .length); [ "$N" = 1 ] || die "restauration : $N clients"
 NUM=$(curl -sf -XPOST $B/api/rpc/quote_get "${H[@]}" -d "{\"id\":$Q}" | j .number); [[ "$NUM" == D-*-0001 ]] || die "restauration : devis $NUM"
 curl -sf $B/ | grep -q 'js/app.js' || die "interface"
+node scripts/check-client.mjs
 TEST_DB=$DB node scripts/test-calc.mjs
 echo "API OK (connexion, 2e entreprise, proforma -> facture avec timbre, paiement, aperçu de mise en page, droits, devis, aperçu, PDF avec polices intégrées, logo vérifié par contenu, sauvegarde chiffrée, restauration, interface)"

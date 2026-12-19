@@ -263,6 +263,7 @@ BEGIN
   END IF;
   IF p ? 'tva_default' THEN pr := pr || jsonb_build_object('tva_default', coalesce((p ->> 'tva_default')::boolean, true)); END IF;
   IF p ? 'devis_show_legal' THEN pr := pr || jsonb_build_object('devis_show_legal', coalesce((p ->> 'devis_show_legal')::boolean, true)); END IF;
+  IF p ? 'proforma_show_legal' THEN pr := pr || jsonb_build_object('proforma_show_legal', coalesce((p ->> 'proforma_show_legal')::boolean, true)); END IF;
   IF p ? 'validity_days' THEN
     v_days := dv.num(p, 'validity_days', 'Validité')::int;
     IF v_days NOT BETWEEN 1 AND 365 THEN PERFORM dv.err('DV422', 'Validité : de 1 à 365 jours'); END IF;
@@ -661,8 +662,8 @@ BEGIN
   v_rate := (pr ->> 'tva_rate')::numeric;
   -- régime IFU : pas de TVA
   v_tva := CASE WHEN pr ->> 'tva_regime' = 'ifu' THEN false ELSE coalesce((p ->> 'tva_enabled')::boolean, (pr ->> 'tva_default')::boolean, true) END;
-  -- informations légales : modifiables seulement sur un devis / bon ; toujours affichées sur proforma et facture
-  v_legal := CASE WHEN v_type = 'devis' THEN coalesce((p ->> 'show_legal')::boolean, (pr ->> 'devis_show_legal')::boolean, true) ELSE true END;
+  -- informations légales : modifiables sur un devis / bon et sur une proforma ; toujours affichées sur une facture
+  v_legal := CASE WHEN v_type IN ('devis', 'proforma') THEN coalesce((p ->> 'show_legal')::boolean, (pr ->> (v_type || '_show_legal'))::boolean, true) ELSE true END;
   v_pm := nullif(p ->> 'payment_method', '');
   IF v_pm IS NOT NULL AND v_pm NOT IN ('especes', 'cheque', 'virement', 'versement', 'carte', 'traite', 'autre') THEN PERFORM dv.err('DV422', 'Mode de paiement invalide'); END IF;
   IF v_type = 'facture' AND v_pm IS NULL THEN v_pm := pr ->> 'payment_method'; END IF;
@@ -780,9 +781,13 @@ BEGIN
   END IF;
   co := dv.company_json(q.company_id);
   -- mentions obligatoires d'une facture (décret exécutif 05-468) : identité et identifiants fiscaux du vendeur
-  IF q.doc_type IN ('facture', 'proforma') AND (coalesce(co ->> 'name', '') = '' OR coalesce(co ->> 'rc', '') = '' OR coalesce(co ->> 'nif', '') = ''
-       OR coalesce(co ->> 'address', '') = '') THEN
+  -- (proforma sans informations légales affichées : nom et adresse suffisent ; la facture les exige toujours)
+  IF (q.doc_type = 'facture' OR (q.doc_type = 'proforma' AND v.show_legal))
+     AND (coalesce(co ->> 'name', '') = '' OR coalesce(co ->> 'rc', '') = '' OR coalesce(co ->> 'nif', '') = '' OR coalesce(co ->> 'address', '') = '') THEN
     PERFORM dv.err('DV422', 'Complétez d''abord le nom, l''adresse, le RC et le NIF de l''entreprise (Réglages → Entreprises)');
+  END IF;
+  IF q.doc_type = 'proforma' AND (coalesce(co ->> 'name', '') = '' OR coalesce(co ->> 'address', '') = '') THEN
+    PERFORM dv.err('DV422', 'Complétez d''abord le nom et l''adresse de l''entreprise (Réglages → Entreprises)');
   END IF;
   IF q.doc_type = 'facture' AND v.payment_method IS NULL THEN PERFORM dv.err('DV422', 'Indiquez le mode de paiement de la facture'); END IF;
   SELECT * INTO c FROM dv.clients WHERE id = q.client_id;
@@ -928,7 +933,7 @@ BEGIN
   INSERT INTO dv.quote_versions (quote_id, n, objet, client, company, tva_enabled, tva_rate, validity_days, conditions, notes, created_by,
                                  show_legal, payment_method, payment_days)
   VALUES (nq.id, 1, sv.objet, dv.client_json(c), dv.company_json(src.company_id), sv.tva_enabled AND pr ->> 'tva_regime' = 'tva', (pr ->> 'tva_rate')::numeric,
-          sv.validity_days, sv.conditions, sv.notes, v_uid, CASE WHEN v_type = 'devis' THEN sv.show_legal ELSE true END,
+          sv.validity_days, sv.conditions, sv.notes, v_uid, CASE WHEN v_type IN ('devis', 'proforma') THEN sv.show_legal ELSE true END,
           coalesce(sv.payment_method, CASE WHEN v_type = 'facture' THEN pr ->> 'payment_method' END),
           coalesce(sv.payment_days, CASE WHEN v_type = 'facture' THEN (pr ->> 'payment_days')::int END)) RETURNING * INTO nv;
   FOR o IN SELECT * FROM dv.quote_options WHERE version_id = sv.id ORDER BY pos LOOP

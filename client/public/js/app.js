@@ -45,9 +45,9 @@ const initials = (n) => String(n || '?').trim().split(/\s+/).slice(0, 2).map((x)
 
 let toastT;
 function toast(msg, err = false) {
-  let t = $('.toast'); if (!t) { t = document.createElement('div'); t.className = 'toast'; document.body.appendChild(t); }
-  t.innerHTML = `<div class="${err ? 'err' : ''}" role="status">${esc(msg)}</div>`;
-  clearTimeout(toastT); toastT = setTimeout(() => { t.innerHTML = ''; }, err ? 6000 : 3000);
+  let box = $('.toast'); if (!box) { box = document.createElement('div'); box.className = 'toast'; document.body.appendChild(box); }
+  box.innerHTML = `<div class="${err ? 'err' : ''}" role="status">${esc(msg)}</div>`;
+  clearTimeout(toastT); toastT = setTimeout(() => { box.innerHTML = ''; }, err ? 6000 : 3000);
 }
 
 // ================================================================== API
@@ -263,7 +263,7 @@ async function viewEdit(id, newType = 'devis') {
   } else {
     if (!can(newType + '.edit')) { toast('Vous n\'avez pas l\'autorisation de créer ce document', true); location.hash = '#/'; return; }
     ED = { id: null, doc_type: newType, client: S.pendingClient || null, objet: '', tva_enabled: s.tva_default, tva_rate: s.tva_rate, validity_days: s.validity_days,
-      conditions: newType === 'facture' ? '' : s.conditions, notes: '', show_legal: s.prefs.devis_show_legal !== false,
+      conditions: newType === 'facture' ? '' : s.conditions, notes: '', show_legal: newType === 'facture' || s.prefs[newType + '_show_legal'] !== false,
       payment_method: newType === 'facture' ? s.prefs.payment_method : '', payment_days: newType === 'facture' ? s.prefs.payment_days : '',
       options: [emptyOption()], cur: 0, dirty: false, issued: false };
   }
@@ -291,7 +291,7 @@ function renderEditor() {
     <div class="card pad">
       ${ifu ? '<div class="note" style="margin-bottom:14px">Régime IFU : pas de TVA (mention « Non assujetti à la TVA » sur le document).</div>'
         : `<label class="switch" style="margin-bottom:14px"><input type="checkbox" id="tva" ${e.tva_enabled ? 'checked' : ''}> <span>Appliquer la TVA (${String(e.tva_rate).replace('.', ',')} %)</span></label>`}
-      ${e.doc_type === 'devis' ? `<label class="switch" style="margin-bottom:14px"><input type="checkbox" id="legal" ${e.show_legal ? 'checked' : ''}> <span>Afficher les informations légales de l'entreprise (RC, NIF, NIS, ART, RIB)</span></label>` : '<div class="note" style="margin-bottom:14px">Les informations légales de l\'entreprise figurent toujours sur ce document.</div>'}
+      ${e.doc_type !== 'facture' ? `<label class="switch" style="margin-bottom:14px"><input type="checkbox" id="legal" ${e.show_legal ? 'checked' : ''}> <span>Afficher les informations légales de l'entreprise (RC, NIF, NIS, ART, RIB)</span></label>` : '<div class="note" style="margin-bottom:14px">Les informations légales de l\'entreprise figurent toujours sur ce document.</div>'}
       <div class="grid2"><label class="f"><span>Mode de paiement${fac ? ' *' : ''}</span><select class="in" id="pmeth">${fac ? '' : '<option value="">Non indiqué</option>'}${methods.map((k) => `<option value="${k}" ${e.payment_method === k ? 'selected' : ''}>${esc(PAY[k] || k)}</option>`).join('')}</select></label>
         <label class="f"><span>${fac ? 'Délai d\'encaissement (jours) → échéance' : 'Délai de paiement (jours, facultatif)'}</span><input class="in" id="pdays" inputmode="numeric" value="${esc(e.payment_days)}"></label></div>
       ${fac ? '' : `<label class="f"><span>Validité (jours)</span><input class="in" id="vdays" inputmode="numeric" value="${esc(e.validity_days)}" style="max-width:140px"></label>`}
@@ -303,27 +303,27 @@ function renderEditor() {
   renderClient(); renderOptTabs(); renderOption(); renderTotals();
   const v = $('#view');
   v.addEventListener('input', (ev) => {
-    const t = ev.target; e.dirty = true;
-    if (t.id === 'objet') e.objet = t.value;
-    else if (t.id === 'cond') e.conditions = t.value;
-    else if (t.id === 'notes') e.notes = t.value;
-    else if (t.id === 'vdays') e.validity_days = t.value;
-    else if (t.id === 'pdays') e.payment_days = t.value;
-    else if (t.dataset.x) { const i = +t.closest('[data-i]').dataset.i; const l = e.options[e.cur].lines[i]; if (t.dataset.x === 'ref') l.ref = t.value; else { l.extra = l.extra || {}; l.extra[t.dataset.x] = t.value; } }
-    else if (t.id === 'otitle') e.options[e.cur].title = t.value;
-    else if (t.id === 'dval') { e.options[e.cur].discount_value = t.value; renderTotals(); }
-    else if (t.dataset.f) {
-      const i = +t.closest('[data-i]').dataset.i; const l = e.options[e.cur].lines[i];
-      l[t.dataset.f] = t.value;
-      if (t.dataset.f === 'qty' || t.dataset.f === 'price') { updLine(i); renderTotals(); }
+    const tg = ev.target; e.dirty = true;
+    if (tg.id === 'objet') e.objet = tg.value;
+    else if (tg.id === 'cond') e.conditions = tg.value;
+    else if (tg.id === 'notes') e.notes = tg.value;
+    else if (tg.id === 'vdays') e.validity_days = tg.value;
+    else if (tg.id === 'pdays') e.payment_days = tg.value;
+    else if (tg.dataset.x) { const i = +tg.closest('[data-i]').dataset.i; const l = e.options[e.cur].lines[i]; if (tg.dataset.x === 'ref') l.ref = tg.value; else { l.extra = l.extra || {}; l.extra[tg.dataset.x] = tg.value; } }
+    else if (tg.id === 'otitle') e.options[e.cur].title = tg.value;
+    else if (tg.id === 'dval') { e.options[e.cur].discount_value = tg.value; renderTotals(); }
+    else if (tg.dataset.f) {
+      const i = +tg.closest('[data-i]').dataset.i; const l = e.options[e.cur].lines[i];
+      l[tg.dataset.f] = tg.value;
+      if (tg.dataset.f === 'qty' || tg.dataset.f === 'price') { updLine(i); renderTotals(); }
     }
   });
   v.addEventListener('change', (ev) => {
-    const t = ev.target;
-    if (t.id === 'tva') { e.tva_enabled = t.checked; e.dirty = true; renderTotals(); }
-    if (t.id === 'legal') { e.show_legal = t.checked; e.dirty = true; }
-    if (t.id === 'pmeth') { e.payment_method = t.value; e.dirty = true; renderTotals(); }
-    if (t.dataset.f === 'unit') { e.options[e.cur].lines[+t.closest('[data-i]').dataset.i].unit = t.value; e.dirty = true; }
+    const tg = ev.target;
+    if (tg.id === 'tva') { e.tva_enabled = tg.checked; e.dirty = true; renderTotals(); }
+    if (tg.id === 'legal') { e.show_legal = tg.checked; e.dirty = true; }
+    if (tg.id === 'pmeth') { e.payment_method = tg.value; e.dirty = true; renderTotals(); }
+    if (tg.dataset.f === 'unit') { e.options[e.cur].lines[+tg.closest('[data-i]').dataset.i].unit = tg.value; e.dirty = true; }
   });
   v.addEventListener('click', async (ev) => {
     const b = ev.target.closest('button,[data-act]'); if (!b) return;
@@ -386,7 +386,7 @@ function lineHtml(l, i) {
     ${(ED.cols || []).length ? `<div class="xcols">${ED.cols.map((c) => `<label><small>${esc(c.label)}</small><input data-x="${c.id}" value="${esc(c.id === 'ref' ? l.ref : l.extra?.[c.id])}" maxlength="${c.id === 'ref' ? 40 : 80}"></label>`).join('')}</div>` : ''}
     <div class="ctl">
       <label class="price"><input data-f="price" inputmode="decimal" value="${esc(l.price)}" placeholder="0,00" aria-label="Prix unitaire HT"><small>DA</small></label>
-      <select class="unit" data-f="unit" aria-label="Unité">${UNITS.map(([k, t]) => `<option value="${k}" ${l.unit === k ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <select class="unit" data-f="unit" aria-label="Unité">${UNITS.map(([k, lab]) => `<option value="${k}" ${l.unit === k ? 'selected' : ''}>${lab}</option>`).join('')}</select>
       <div class="qty"><button data-dec aria-label="Moins">${ic('minus')}</button><input data-f="qty" inputmode="decimal" value="${esc(l.qty)}" aria-label="Quantité"><button data-inc aria-label="Plus">${ic('plus')}</button></div>
       <div class="ltotal ${c === 0n ? 'free' : ''}" data-lt>${c === null ? '<span class="muted">—</span>' : c === 0n ? 'Offert' : da(c)}</div>
     </div></div>`;
@@ -405,16 +405,16 @@ function renderOption() {
       ${o.discount_type !== 'none' ? `<label class="price"><input id="dval" inputmode="decimal" value="${esc(o.discount_value)}" placeholder="0"><small>${o.discount_type === 'pct' ? '%' : 'DA'}</small></label>` : ''}</div>`;
 }
 function renderTotals() {
-  const e = ED; const o = e.options[e.cur]; const tvaOn = e.tva_enabled && S.settings.tva_regime !== 'ifu'; const t = calcOption(o, tvaOn, e.tva_rate);
-  const tim = e.doc_type === 'facture' && e.payment_method === 'especes' ? timbreCents(t.ttc, S.settings.prefs.timbre) : 0n;
+  const e = ED; const o = e.options[e.cur]; const tvaOn = e.tva_enabled && S.settings.tva_regime !== 'ifu'; const tg = calcOption(o, tvaOn, e.tva_rate);
+  const tim = e.doc_type === 'facture' && e.payment_method === 'especes' ? timbreCents(tg.ttc, S.settings.prefs.timbre) : 0n;
   $('#tot').innerHTML = `<div class="totals" aria-live="polite">
     ${e.options.length > 1 ? `<div class="tr"><span>Option ${String.fromCharCode(65 + e.cur)}</span><b></b></div>` : ''}
-    <div class="tr"><span>Total HT</span><b>${da(t.ht)}</b></div>
-    ${o.discount_type !== 'none' ? `<div class="tr"><span>Remise${o.discount_type === 'pct' && !t.discErr ? ' (' + esc(o.discount_value || 0) + ' %)' : ''}</span><b>${t.discErr ? `<span style="color:#FFB4B8">${esc(t.discErr)}</span>` : '− ' + da(t.disc)}</b></div><div class="tr"><span>Total HT net</span><b>${da(t.net)}</b></div>` : ''}
-    <div class="tr"><span>TVA ${tvaOn ? String(e.tva_rate).replace('.', ',') + ' %' : '(non appliquée)'}</span><b>${da(t.tva)}</b></div>
-    ${tim > 0n ? `<div class="tr"><span>Total TTC</span><b>${da(t.ttc)}</b></div><div class="tr"><span>Droit de timbre (espèces)</span><b>${da(tim)}</b></div>` : ''}
-    <div class="ttc"><span>${tim > 0n ? 'Net à payer' : 'Total ' + (tvaOn ? 'TTC' : 'à payer')}</span><b>${da(t.ttc + tim)}</b></div>
-    ${t.bad ? '<div class="words">Une quantité ou un prix est invalide : corrigez la ligne marquée « — ».</div>' : ''}</div>`;
+    <div class="tr"><span>Total HT</span><b>${da(tg.ht)}</b></div>
+    ${o.discount_type !== 'none' ? `<div class="tr"><span>Remise${o.discount_type === 'pct' && !tg.discErr ? ' (' + esc(o.discount_value || 0) + ' %)' : ''}</span><b>${tg.discErr ? `<span style="color:#FFB4B8">${esc(tg.discErr)}</span>` : '− ' + da(tg.disc)}</b></div><div class="tr"><span>Total HT net</span><b>${da(tg.net)}</b></div>` : ''}
+    <div class="tr"><span>TVA ${tvaOn ? String(e.tva_rate).replace('.', ',') + ' %' : '(non appliquée)'}</span><b>${da(tg.tva)}</b></div>
+    ${tim > 0n ? `<div class="tr"><span>Total TTC</span><b>${da(tg.ttc)}</b></div><div class="tr"><span>Droit de timbre (espèces)</span><b>${da(tim)}</b></div>` : ''}
+    <div class="ttc"><span>${tim > 0n ? 'Net à payer' : 'Total ' + (tvaOn ? 'TTC' : 'à payer')}</span><b>${da(tg.ttc + tim)}</b></div>
+    ${tg.bad ? '<div class="words">Une quantité ou un prix est invalide : corrigez la ligne marquée « — ».</div>' : ''}</div>`;
 }
 function edPayload() {
   const e = ED;
@@ -466,7 +466,7 @@ async function pickClient(onPick) {
       s.$$('[data-i]').forEach((el) => { el.onclick = () => pick(l[+el.dataset.i]); });
     } catch (e) { fail(e); }
   };
-  let t; s.$('[data-q]').oninput = () => { clearTimeout(t); t = setTimeout(load, 200); };
+  let tmr; s.$('[data-q]').oninput = () => { clearTimeout(tmr); tmr = setTimeout(load, 200); };
   s.$('[data-newc]').onclick = () => { s.close(); clientForm(null, (c) => pick(c)); };
   load();
 }
@@ -784,7 +784,7 @@ async function viewClients() {
   };
   bindCompanyBar();
   if ($('[data-new]')) $('[data-new]').onclick = () => clientForm(null, load);
-  let t; $('#q').oninput = () => { clearTimeout(t); t = setTimeout(load, 200); };
+  let tmr; $('#q').oninput = () => { clearTimeout(tmr); tmr = setTimeout(load, 200); };
   $('.chips').onclick = (e) => { const b = e.target.closest('[data-a]'); if (!b) return; arch = b.dataset.a === '1'; $$('.chips .chip').forEach((x) => x.classList.toggle('on', x === b)); load(); };
   $('#list').onclick = async (e) => {
     const el = e.target.closest('[data-i]'); if (!el) return; const c = rows[+el.dataset.i];
@@ -865,7 +865,7 @@ function productForm(p, c, done) {
   const s = sheet(p.id ? 'Modifier l\'article' : 'Nouvel article', `<form data-f>
     <label class="f"><span>Désignation *</span><input class="in" name="name" value="${esc(p.name)}" maxlength="160" required></label>
     <div class="grid2"><label class="f"><span>Prix de vente HT (DA) *</span><input class="in" name="price" inputmode="decimal" value="${p.price != null ? esc(String(Number(p.price)).replace('.', ',')) : ''}"></label>
-    <label class="f"><span>Unité</span><select class="in" name="unit">${UNITS.map(([k, t]) => `<option value="${k}" ${p.unit === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+    <label class="f"><span>Unité</span><select class="in" name="unit">${UNITS.map(([k, lab]) => `<option value="${k}" ${p.unit === k ? 'selected' : ''}>${lab}</option>`).join('')}</select></label></div>
     <div class="grid2"><label class="f"><span>Catégorie</span><select class="in" name="category_id"><option value="">Sans catégorie</option>${c.categories.map((x) => `<option value="${x.id}" ${p.category_id === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>
     <label class="f"><span>Référence</span><input class="in" name="ref" value="${esc(p.ref)}" maxlength="40"></label></div>
     <label class="f"><span>Description (interne)</span><textarea class="in" name="description" rows="2">${esc(p.description)}</textarea></label>
@@ -961,11 +961,11 @@ async function viewSettings(sec) {
     $$('.setgroups .sg').forEach((g) => { g.style.display = [...g.querySelectorAll('.chip')].some((c) => c.style.display !== 'none') ? '' : 'none'; });
   };
   $('#sq').onkeydown = (e) => { if (e.key === 'Enter') { const c = $$('.setgroups .chip').find((x) => x.style.display !== 'none'); if (c) location.hash = c.getAttribute('href'); } };
-  const P = $('#panel');
+  const panel = $('#panel');
   const title = all.find((x) => x[0] === sec)[1];
   const card = (inner) => `<h2 class="ph">${esc(t(title))}${['info', 'logo', 'layout', 'numbering', 'tva', 'quotes', 'payment', 'timbre'].includes(sec) ? ` <small><bdi>${esc(s.company.name || '')}</bdi></small>` : ''}</h2><div class="card pad">${inner}</div>`;
   const reload = () => { S.settings = null; viewSettings(sec); };
-  try { await (SECTIONS[sec] || SECTIONS.profile)(P, s, card, reload); } catch (e) { P.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  try { await (SECTIONS[sec] || SECTIONS.profile)(panel, s, card, reload); } catch (e) { panel.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
 }
 const fiv = (o, k, l, attrs = '') => `<label class="f"><span>${l}</span><input class="in" name="${k}" value="${esc(o[k] ?? '')}" ${attrs}></label>`;
 const SECTIONS = {
@@ -1071,9 +1071,10 @@ const SECTIONS = {
   async quotes(P, s, card, reload) {
     P.innerHTML = card(`<form id="qf"><label class="f"><span>Validité par défaut des devis et proformas (jours)</span><input class="in" name="validity_days" inputmode="numeric" value="${esc(s.validity_days)}" style="max-width:160px"></label>
       <label class="switch" style="margin-bottom:14px"><input type="checkbox" name="devis_show_legal" ${s.prefs.devis_show_legal !== false ? 'checked' : ''}> <span>Devis / bon : afficher les informations légales par défaut (modifiable sur chaque devis)</span></label>
+      <label class="switch" style="margin-bottom:14px"><input type="checkbox" name="proforma_show_legal" ${s.prefs.proforma_show_legal !== false ? 'checked' : ''}> <span>Facture proforma : afficher les informations légales par défaut (modifiable sur chaque proforma)</span></label>
       <label class="f"><span>Conditions par défaut (devis et proformas)</span><textarea class="in" name="conditions" rows="5">${esc(s.conditions)}</textarea></label>
       <button class="btn pri" type="submit">${esc(t('Enregistrer'))}</button></form>`);
-    $('#qf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); try { await rpc('settings_set', { validity_days: d.validity_days, conditions: d.conditions, devis_show_legal: !!d.devis_show_legal }); toast('Enregistré'); reload(); } catch (err) { fail(err); } };
+    $('#qf').onsubmit = async (e) => { e.preventDefault(); const d = Object.fromEntries(new FormData(e.target)); try { await rpc('settings_set', { validity_days: d.validity_days, conditions: d.conditions, devis_show_legal: !!d.devis_show_legal, proforma_show_legal: !!d.proforma_show_legal }); toast('Enregistré'); reload(); } catch (err) { fail(err); } };
   },
   async payment(P, s, card, reload) {
     const pm = s.prefs.payment_methods || [];
@@ -1305,8 +1306,7 @@ async function route() {
       applyTheme();
     }
     if (S.me.must_change_pw && h !== '#/password') { location.hash = '#/password'; return; }
-    // à l'ouverture : choix de l'entreprise de travail (si plusieurs)
-    if (S.me.companies.length > 1 && !sessionStorage.getItem('dv.co.ok') && h !== '#/password') return pickCompany(true);
+    // à l'ouverture : dernière entreprise utilisée ; changement depuis l'intérieur (barre latérale ou barre d'entreprise)
     if (h === '#/password') return viewPassword(true);
     if (h === '#/password-change') return viewPassword(false);
     await settings();
