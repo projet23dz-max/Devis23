@@ -1,7 +1,7 @@
 // Les totaux affichés à l'écran (client/public/js/calc.js) doivent être identiques à ceux de la base (dv.calc_option).
 // node scripts/test-calc.mjs  (variables PG* : base de test déjà préparée par test-db.sh / test-api.sh)
 import { execFileSync } from 'node:child_process';
-import { calcOption } from '../client/public/js/calc.js';
+import { calcOption, timbreCents } from '../client/public/js/calc.js';
 const DB = process.env.TEST_DB || 'devis_test';
 let seed = 12345; const rnd = () => (seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648;
 const cases = [];
@@ -27,4 +27,16 @@ for (const row of out) {
   if (r.ht !== cents(h) || r.disc !== cents(d) || r.net !== cents(n) || r.tva !== cents(t)) { bad++; if (bad < 5) console.log('ÉCART', JSON.stringify(c), row, r); }
 }
 console.log(`calculs écran = base : ${out.length - bad} / ${out.length}`);
-process.exit(bad ? 1 : 0);
+// droit de timbre : barème par défaut et barème personnalisé (min / max)
+const cfgs = ["dv.default_prefs() -> 'timbre'", `'{"enabled":true,"min":5,"max":2500,"tiers":[{"upto":1000,"per100":0,"fixed":0},{"upto":null,"per100":1.25,"fixed":2}]}'::jsonb`];
+const amts = Array.from({ length: 200 }, () => (Math.floor(rnd() * 50000000) / 100).toFixed(2)).concat(['300.00', '300.01', '30000.00', '30000.01', '100000.00', '100000.01', '999.99']);
+const tsql = cfgs.map((c, ci) => amts.map((a, i) => `SELECT ${ci}, ${i}, dv.timbre(${a}, ${c}), ${c}`).join(' UNION ALL ')).join(' UNION ALL ');
+const tout = execFileSync('psql', ['-X', '-At', '-F', '|', '-d', DB, '-c', tsql], { encoding: 'utf8' }).trim().split('\n');
+let tbad = 0;
+for (const row of tout) {
+  const [ci, i, t, cfg] = row.split('|');
+  const r = timbreCents(BigInt(Math.round(Number(amts[+i]) * 100)), JSON.parse(cfg));
+  if (r !== BigInt(Math.round(Number(t) * 100))) { tbad++; if (tbad < 5) console.log('ÉCART TIMBRE', ci, amts[+i], t, r); }
+}
+console.log(`timbre écran = base : ${tout.length - tbad} / ${tout.length}`);
+process.exit(bad || tbad ? 1 : 0);

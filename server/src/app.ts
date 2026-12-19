@@ -9,23 +9,28 @@ import { requireAuth, sign } from './auth.js';
 import * as backup from './backup.js';
 import * as drive from './drive.js';
 import * as updates from './updates.js';
-import { fileName, renderQuote } from './document.js';
+import { fileName, renderQuote, sampleQuote } from './document.js';
 import { htmlToPdf } from './pdf.js';
 
 type H = (req: Request, res: Response) => Promise<unknown>;
 const wrap = (h: H) => (req: Request, res: Response, next: NextFunction) => { h(req, res).catch(next); };
 const ctx = (req: Request) => req.session!;
-const needPerm = (req: Request, _key: string) => call('check_admin', {}, ctx(req));
+// droits des routes du serveur : vérifiés par la base (permissions détaillées)
+const PERM: Record<string, string> = { 'admin.backup': 'backup', 'admin.restore': 'admin', 'admin.updates': 'admin', 'admin.settings': 'settings.edit' };
+const needPerm = (req: Request, key: string) => call('check_perm', { key: PERM[key] || key }, ctx(req));
 const num = (v: unknown) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0) throw new AppError(404, 'Introuvable'); return n; };
 
 async function loadDoc(req: Request, issue: boolean) {
   const id = num(req.params.id);
   const n = req.query.n ? num(req.query.n) : undefined;
+  await needPerm(req, 'see.amounts');
   if (issue && !n) await call('quote_issue', { id }, ctx(req));
   const q: any = await call('quote_get', { id, n }, ctx(req));
-  const s: any = await call('settings_get', {}, ctx(req));
-  const logo: any = s.has_logo ? await call('logo_get', {}, ctx(req)) : null;
-  return { q, html: renderQuote(q, s, logo) };
+  // réglages, logo et mise en page de l'entreprise du document (pas forcément l'entreprise de travail)
+  const s: any = await call('settings_get', { company_id: q.company_id }, ctx(req));
+  const logo: any = s.has_logo ? await call('logo_get', { company_id: q.company_id }, ctx(req)) : null;
+  const lay: any = await call('layout_get', { company_id: q.company_id, doc_type: q.doc_type }, ctx(req));
+  return { q, html: renderQuote(q, s, logo, lay.layout) };
 }
 
 export function createApp() {
@@ -63,7 +68,7 @@ export function createApp() {
 
   // ------------------------------------------------------------ logo de l'entreprise (vérifié par son contenu, pas par son nom)
   app.get('/api/logo', requireAuth, wrap(async (req, res) => {
-    const l: any = await call('logo_get', {}, ctx(req));
+    const l: any = await call('logo_get', { company_id: req.query.company_id ? num(req.query.company_id) : undefined }, ctx(req));
     if (!l) { res.status(404).end(); return; }
     res.setHeader('Cache-Control', 'private, max-age=60');
     res.type(l.mime).send(Buffer.from(l.data, 'base64'));
@@ -75,7 +80,18 @@ export function createApp() {
     const png = b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
     const jpg = b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
     if (!png && !jpg) throw new AppError(422, 'Le logo doit être une image PNG ou JPEG');
-    res.json(await call('logo_set', { data: b.toString('base64') }, ctx(req)));
+    res.json(await call('logo_set', { data: b.toString('base64'), company_id: req.query.company_id ? num(req.query.company_id) : undefined }, ctx(req)));
+  }));
+
+  // ------------------------------------------------------------ mise en page : aperçu en direct (document d'exemple, non enregistré)
+  app.post('/api/layout/preview', requireAuth, wrap(async (req, res) => {
+    await needPerm(req, 'settings.edit');
+    const type = ['devis', 'proforma', 'facture'].includes(req.body?.doc_type) ? req.body.doc_type : 'devis';
+    const s: any = await call('settings_get', {}, ctx(req));
+    const logo: any = s.has_logo ? await call('logo_get', { company_id: s.company_id }, ctx(req)) : null;
+    const layout = req.body?.layout && typeof req.body.layout === 'object' ? req.body.layout : (await call<any>('layout_get', { doc_type: type }, ctx(req))).layout;
+    res.setHeader('Cache-Control', 'no-store');
+    res.type('html').send(renderQuote(sampleQuote(type, s), s, logo, layout).replace('%%MODE%%', 'screen'));
   }));
 
   // ------------------------------------------------------------ document du devis : aperçu HTML et PDF
@@ -90,7 +106,7 @@ export function createApp() {
     const pdf = await htmlToPdf(html.replace('%%MODE%%', 'print'));
     await call('log_event', { action: 'pdf', ref: q.number, detail: { n: q.version.n } }, ctx(req));
     res.setHeader('Cache-Control', 'no-store');
-    res.setHeader('X-Quote-Number', q.number || '');
+    res.setHeader('X-Quote-Number', encodeURIComponent(q.number || ''));
     res.setHeader('Content-Disposition', `attachment; filename="${fileName(q)}"`);
     res.type('application/pdf').send(pdf);
   }));
