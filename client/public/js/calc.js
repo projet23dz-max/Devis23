@@ -34,6 +34,26 @@ export function calcOption(o, tvaEnabled, tvaRate) {
   return { ht, disc, net, tva, ttc: net + tva, bad, discErr };
 }
 
+// Droit de timbre (facture payée en espèces), même barème et mêmes arrondis que dv.timbre :
+// première tranche dont « upto » ≥ montant : fixe + arrondi_supérieur(montant / 100) × taux par 100 DA ; minimum / maximum si > 0.
+export function timbreCents(amount, cfg) {
+  if (!cfg || !cfg.enabled || amount <= 0n) return 0n;
+  const cents = (v) => parseDec(String(v ?? 0), 2) ?? 0n;
+  let v = 0n;
+  for (const t of cfg.tiers || []) {
+    if (t.upto == null || amount <= cents(t.upto)) {
+      const per = parseDec(String(t.per100 ?? 0), 4) ?? 0n;          // taux par 100 DA, en 1/10 000 de DA
+      const hundreds = (amount + 9999n) / 10000n;                       // arrondi supérieur (montant / 100 DA)
+      v = cents(t.fixed) + rdiv(hundreds * per, 100n);
+      break;
+    }
+  }
+  const min = cents(cfg.min), max = cents(cfg.max);
+  if (v > 0n && min > 0n && v < min) v = min;
+  if (max > 0n && v > max) v = max;
+  return v;
+}
+
 const NNBSP = ' ';
 export function money(c) {           // c : centimes (BigInt) ou nombre en DA
   let cents = typeof c === 'bigint' ? c : BigInt(Math.round(Number(c || 0) * 100));

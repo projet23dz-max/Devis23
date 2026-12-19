@@ -12,13 +12,16 @@ export class AppError extends Error {
 
 // Fonctions appelables depuis l'interface (les autres sont réservées au serveur)
 export const PUBLIC_FUNCTIONS = new Set([
-  'me', 'users_list', 'user_save', 'settings_get', 'settings_set', 'logo_get',
+  'me', 'me_prefs', 'users_list', 'user_save', 'perm_templates_save', 'settings_get', 'settings_set', 'logo_get',
+  'companies_list', 'company_save', 'layout_get', 'layout_set',
   'clients_list', 'client_save', 'client_get', 'catalogue_get', 'category_save', 'product_save', 'pack_save',
   'quotes_list', 'quote_get', 'quote_save', 'quote_lock', 'quote_issue', 'quote_accept', 'quote_refuse', 'quote_reopen',
-  'quote_cancel', 'quote_delete', 'quote_discard_version', 'quote_duplicate', 'audit_list', 'backups_list',
+  'quote_cancel', 'quote_delete', 'quote_discard_version', 'quote_duplicate', 'quote_convert',
+  'payment_add', 'payment_cancel', 'suivi_list', 'audit_list', 'backups_list',
 ]);
 
-export type Ctx = { uid: number; tv: number } | 'system' | null;
+// uid / tv : utilisateur (jeton signé) ; cid : entreprise de travail choisie à l'ouverture (revérifiée par la base)
+export type Ctx = { uid: number; tv: number; cid?: number } | 'system' | null;
 
 function mapError(e: unknown): never {
   const err = e as { code?: string; message?: string };
@@ -35,7 +38,8 @@ export async function call<T = any>(fn: string, args: unknown, ctx: Ctx): Promis
   try {
     await c.query('BEGIN');
     if (ctx === 'system') await c.query("SELECT set_config('devis.system', 'on', true)");
-    else if (ctx) await c.query("SELECT set_config('devis.uid', $1, true), set_config('devis.tv', $2, true)", [String(ctx.uid), String(ctx.tv)]);
+    else if (ctx) await c.query("SELECT set_config('devis.uid', $1, true), set_config('devis.tv', $2, true), set_config('devis.cid', $3, true)",
+      [String(ctx.uid), String(ctx.tv), ctx.cid ? String(ctx.cid) : '']);
     const r = await c.query(`SELECT api.${fn}($1::jsonb) AS r`, [JSON.stringify(args ?? {})]);
     await c.query('COMMIT');
     return r.rows[0].r as T;

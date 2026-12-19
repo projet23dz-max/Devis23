@@ -28,7 +28,7 @@ export function verify(token: string): { uid: number; tv: number } | null {
 
 declare global {
   // eslint-disable-next-line @typescript-eslint/no-namespace
-  namespace Express { interface Request { session?: { uid: number; tv: number } } }
+  namespace Express { interface Request { session?: { uid: number; tv: number; cid?: number } } }
 }
 
 export function requireAuth(req: Request, _res: Response, next: NextFunction): void {
@@ -36,6 +36,8 @@ export function requireAuth(req: Request, _res: Response, next: NextFunction): v
   const tok = h.startsWith('Bearer ') ? h.slice(7) : (typeof req.query.token === 'string' ? req.query.token : '');
   const s = tok ? verify(tok) : null;
   if (!s) return next(new AppError(401, 'يجب تسجيل الدخول'));
-  req.session = s;
+  // entreprise de travail (en-tête X-Company ou ?company=) : la base vérifie que l'utilisateur y a accès
+  const co = Number(req.headers['x-company'] || req.query.company || 0);
+  req.session = Number.isInteger(co) && co > 0 ? { ...s, cid: co } : s;
   next();
 }
