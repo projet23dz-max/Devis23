@@ -48,7 +48,7 @@ SELECT pg_temp.ok('changement de mot de passe', api.change_password('{"old":"Adm
 SELECT pg_temp.fails('ancien jeton invalidé après changement', $$SELECT api.me('{}')$$, 'DV401');
 SELECT pg_temp.as_user('admin');
 SELECT pg_temp.ok('me : rôle admin', api.me('{}') ->> 'role' = 'admin');
-SELECT pg_temp.ok('création employé', api.user_save('{"username":"emp","full_name":"Employé Un","role":"employee","password":"Employe2026"}') ? 'id');
+SELECT pg_temp.ok('création employé', api.user_save('{"username":"emp","full_name":"Employé Un","role":"employee","password":"Employe2026","perms":{"devis.edit":true,"proforma.edit":true,"clients.edit":true,"see.amounts":true}}') ? 'id');
 SELECT pg_temp.fails('identifiant en double', $$SELECT api.user_save('{"username":"emp","full_name":"X Y","password":"Abcdef123"}')$$, 'DV409');
 SELECT pg_temp.fails('admin ne peut pas se rétrograder', $$SELECT api.user_save(jsonb_build_object('id', dv.uid(), 'role', 'employee'))$$, 'DV422');
 SELECT pg_temp.ok('blocage après 5 essais', (SELECT bool_and(api.login('{"username":"emp","password":"faux"}') ? 'error') FROM generate_series(1, 5))
@@ -190,6 +190,144 @@ SELECT pg_temp.ok('annulé masqué de « Tous », visible dans « Annulés »', 
 SELECT pg_temp.fails('numéro de départ en arrière refusé', $$SELECT api.settings_set('{"number_start":1}')$$, 'DV422');
 SELECT pg_temp.ok('numéro de départ vers l''avant', api.settings_set('{"number_start":50}') ->> 'next_number_preview' = 'D-' || extract(year FROM dv.today()) || '-0050');
 SELECT pg_temp.ok('émission suivante : D-AAAA-0050', api.quote_issue(jsonb_build_object('id', pg_temp.id('q4'))) ->> 'number' = 'D-' || extract(year FROM dv.today()) || '-0050');
+
+-- ================================================================== v1.1 : entreprises, types de documents, facture, suivi, permissions
+CREATE FUNCTION pg_temp.co(p_id int) RETURNS void LANGUAGE sql AS $$ SELECT set_config('devis.cid', coalesce(p_id::text, ''), false) $$;
+CREATE FUNCTION pg_temp.y() RETURNS text LANGUAGE sql AS $$ SELECT extract(year FROM dv.today())::text $$;
+SELECT pg_temp.as_user('admin');
+SELECT pg_temp.ok('entreprise n° 1 : reprise des réglages', (SELECT name FROM dv.companies WHERE id = 1) = 'SARL Test Sécurité' AND (SELECT info ->> 'rc' FROM dv.companies WHERE id = 1) = '23B0001');
+SELECT pg_temp.ok('me : entreprise de travail par défaut = 1', (api.me('{}') ->> 'company_id')::int = 1);
+SELECT pg_temp.put('co2', (api.company_save('{"name":"EURL Fibre Est","rc":"23B0999","nif":"0998877","address":"Cité 5 Juillet","forme":"EURL","capital":"100 000 DA"}') ->> 'id')::int);
+SELECT pg_temp.ok('2e entreprise créée', pg_temp.id('co2') = 2);
+SELECT pg_temp.co(pg_temp.id('co2'));
+SELECT pg_temp.ok('réglages séparés : entreprise 2', api.settings_get('{}') -> 'company' ->> 'name' = 'EURL Fibre Est' AND (api.settings_get('{}') ->> 'company_id')::int = 2);
+SELECT pg_temp.ok('clients partagés par défaut : client de l''entreprise 1 visible', jsonb_array_length(api.clients_list('{"q":"benali"}')) = 1);
+SELECT api.settings_set('{"sharing":{"clients":false,"catalog":false}}');
+SELECT pg_temp.ok('clients séparés : client de l''entreprise 1 masqué', jsonb_array_length(api.clients_list('{"q":"benali"}')) = 0);
+SELECT pg_temp.ok('catalogue séparé : vide pour l''entreprise 2', jsonb_array_length(api.catalogue_get('{}') -> 'products') = 0);
+SELECT pg_temp.fails('clients séparés : devis avec un client de l''autre entreprise refusé', $$SELECT api.quote_save(jsonb_build_object('client_id', pg_temp.id('c1'),
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1))))))$$, 'DV422');
+SELECT pg_temp.put('c3', (api.client_save('{"name":"SPA Est Telecom","rc":"16B111","nif":"111222","nis":"333","art":"444","address":"Annaba"}') ->> 'id')::int);
+SELECT pg_temp.ok('client : NIS et article enregistrés', (SELECT nis = '333' AND art = '444' AND company_id = 2 FROM dv.clients WHERE id = pg_temp.id('c3')));
+SELECT pg_temp.co(1);
+SELECT pg_temp.ok('client de l''entreprise 2 invisible depuis l''entreprise 1', jsonb_array_length(api.clients_list('{"q":"telecom"}')) = 0);
+SELECT api.settings_set('{"sharing":{"clients":true,"catalog":true}}');
+SELECT pg_temp.ok('partage rétabli : visible', jsonb_array_length(api.clients_list('{"q":"telecom"}')) = 1);
+
+-- numérotation séparée par entreprise et par type
+SELECT pg_temp.co(pg_temp.id('co2'));
+SELECT pg_temp.put('d2', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c3'), 'show_legal', false,
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'Câble', 'qty', 10, 'price', 100))))))->> 'id')::int);
+SELECT pg_temp.ok('devis : infos légales masquables (bon pour particulier)', (SELECT show_legal = false FROM dv.quote_versions WHERE quote_id = pg_temp.id('d2')));
+SELECT pg_temp.ok('entreprise 2 : son propre compteur D-AAAA-0001', api.quote_issue(jsonb_build_object('id', pg_temp.id('d2'))) ->> 'number' = 'D-' || pg_temp.y() || '-0001');
+SELECT pg_temp.put('p1', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c3'), 'doc_type', 'proforma', 'show_legal', false, 'objet', 'Fibre bâtiment A',
+  'options', jsonb_build_array(
+     jsonb_build_object('title', 'Standard', 'lines', jsonb_build_array(jsonb_build_object('name', 'Fibre', 'qty', 1000, 'price', 100))),
+     jsonb_build_object('title', 'Premium', 'lines', jsonb_build_array(jsonb_build_object('name', 'Fibre armée', 'qty', 1000, 'price', 150)))))) ->> 'id')::int);
+SELECT pg_temp.ok('proforma : infos légales toujours affichées', (SELECT show_legal FROM dv.quote_versions WHERE quote_id = pg_temp.id('p1')));
+SELECT pg_temp.ok('proforma : numérotation PF-AAAA-0001', api.quote_issue(jsonb_build_object('id', pg_temp.id('p1'))) ->> 'number' = 'PF-' || pg_temp.y() || '-0001');
+SELECT pg_temp.ok('liste : filtrée par entreprise et par type', jsonb_array_length(api.quotes_list('{"type":"proforma"}') -> 'items') = 1
+  AND jsonb_array_length(api.quotes_list('{}') -> 'items') = 2);
+
+-- transformer en facture
+SELECT pg_temp.fails('transformer : option obligatoire si plusieurs', $$SELECT api.quote_convert(jsonb_build_object('id', pg_temp.id('p1')))$$, 'DV422');
+SELECT pg_temp.put('f1', (api.quote_convert(jsonb_build_object('id', pg_temp.id('p1'), 'payment_method', 'especes', 'payment_days', 15,
+  'option_id', (SELECT o.id FROM dv.quote_options o JOIN dv.quote_versions v ON v.id = o.version_id WHERE v.quote_id = pg_temp.id('p1') AND o.pos = 2))) ->> 'id')::int);
+SELECT pg_temp.ok('facture créée : F-AAAA-0001 (numérotation séparée)', (SELECT number = 'F-' || pg_temp.y() || '-0001' AND doc_type = 'facture' AND source_id = pg_temp.id('p1') AND status = 'sent' FROM dv.quotes WHERE id = pg_temp.id('f1')));
+SELECT pg_temp.ok('facture : mêmes lignes et même TTC que l''option retenue', (SELECT o.ttc = 178500 AND o.total_ht = 150000 FROM dv.quote_options o JOIN dv.quote_versions v ON v.id = o.version_id WHERE v.quote_id = pg_temp.id('f1')));
+SELECT pg_temp.ok('facture en espèces : droit de timbre 2 DA / 100 DA au-delà de 100 000 DA', (SELECT o.timbre = 3570 AND o.net = 182070 FROM dv.quote_options o JOIN dv.quote_versions v ON v.id = o.version_id WHERE v.quote_id = pg_temp.id('f1')));
+SELECT pg_temp.ok('facture : infos légales forcées et copie de l''entreprise', (SELECT show_legal AND company ->> 'nif' = '0998877' AND due_date = dv.today() + 15 FROM dv.quote_versions WHERE quote_id = pg_temp.id('f1')));
+SELECT pg_temp.ok('original : accepté, lié à la facture', (SELECT status = 'accepted' AND converted_to = pg_temp.id('f1') FROM dv.quotes WHERE id = pg_temp.id('p1')));
+SELECT pg_temp.fails('original transformé : lecture seule', $$SELECT api.quote_save(jsonb_build_object('id', pg_temp.id('p1'), 'client_id', pg_temp.id('c3'),
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1))))))$$, 'DV409');
+SELECT pg_temp.fails('transformer deux fois refusé', $$SELECT api.quote_convert(jsonb_build_object('id', pg_temp.id('p1')))$$, 'DV409');
+SELECT pg_temp.fails('facture émise : modification refusée', $$SELECT api.quote_save(jsonb_build_object('id', pg_temp.id('f1'), 'client_id', pg_temp.id('c3'),
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1))))))$$, 'DV409');
+SELECT pg_temp.fails('facture : une seule option', $$SELECT api.quote_save(jsonb_build_object('client_id', pg_temp.id('c3'), 'doc_type', 'facture',
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1))), jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'Y', 'qty', 1, 'price', 1))))))$$, 'DV422');
+SELECT pg_temp.ok('timbre : barème (≤ 300 : 0 ; 5 000 : 1 DA ; 50 000 : 750 DA)', dv.timbre(250, dv.default_prefs() -> 'timbre') = 0
+  AND dv.timbre(5000, dv.default_prefs() -> 'timbre') = 1 AND dv.timbre(50000, dv.default_prefs() -> 'timbre') = 750);
+
+-- suivi et paiements
+SELECT pg_temp.ok('suivi : non payée', dv.pay_state(pg_temp.id('f1')) ->> 'state' = 'unpaid' AND (dv.pay_state(pg_temp.id('f1')) ->> 'remaining')::numeric = 182070);
+SELECT pg_temp.ok('paiement partiel', api.payment_add(jsonb_build_object('quote_id', pg_temp.id('f1'), 'amount', 100000, 'method', 'especes')) #>> '{pay,state}' = 'partial');
+SELECT pg_temp.fails('paiement > reste refusé', $$SELECT api.payment_add(jsonb_build_object('quote_id', pg_temp.id('f1'), 'amount', 90000))$$, 'DV422');
+SELECT pg_temp.fails('paiement daté dans le futur refusé', $$SELECT api.payment_add(jsonb_build_object('quote_id', pg_temp.id('f1'), 'amount', 10, 'paid_on', (dv.today() + 3)::text))$$, 'DV422');
+SELECT pg_temp.fails('paiement sur un devis refusé', $$SELECT api.payment_add(jsonb_build_object('quote_id', pg_temp.id('p1'), 'amount', 10))$$, 'DV409');
+UPDATE dv.quote_versions SET due_date = dv.today() - 5 WHERE quote_id = pg_temp.id('f1');
+SELECT pg_temp.ok('en retard : échéance passée et reste > 0', dv.pay_state(pg_temp.id('f1')) ->> 'state' = 'overdue' AND (dv.pay_state(pg_temp.id('f1')) ->> 'days_late')::int = 5);
+SELECT pg_temp.ok('suivi : alerte retard et reste à encaisser', (SELECT (s ->> 'overdue_count')::int = 1 AND (s ->> 'remaining')::numeric = 82070 AND (s ->> 'month_collected')::numeric = 100000
+  FROM (SELECT api.suivi_list('{}') -> 'stats' AS s) z));
+SELECT pg_temp.ok('solde : payée', api.payment_add(jsonb_build_object('quote_id', pg_temp.id('f1'), 'amount', 82070, 'method', 'cheque', 'reference', 'CH 12345')) #>> '{pay,state}' = 'paid');
+SELECT pg_temp.fails('annuler une facture avec paiements refusé', $$SELECT api.quote_cancel(jsonb_build_object('id', pg_temp.id('f1'), 'reason', 'Erreur'))$$, 'DV409');
+SELECT pg_temp.fails('annuler un paiement sans motif refusé', $$SELECT api.payment_cancel(jsonb_build_object('id', (SELECT min(id) FROM dv.payments)))$$, 'DV422');
+SELECT api.payment_cancel(jsonb_build_object('id', id, 'reason', 'Erreur de saisie')) FROM dv.payments WHERE quote_id = pg_temp.id('f1');
+SELECT pg_temp.ok('paiements annulés (conservés) : non payée', dv.pay_state(pg_temp.id('f1')) ->> 'state' = 'overdue' AND (SELECT count(*) FROM dv.payments WHERE quote_id = pg_temp.id('f1')) = 2);
+SELECT pg_temp.ok('facture annulée avec motif', (api.quote_cancel(jsonb_build_object('id', pg_temp.id('f1'), 'reason', 'Erreur de mode de paiement')) ->> 'status') = 'cancelled');
+SELECT pg_temp.ok('facture annulée : l''original redevient transformable', (SELECT converted_to IS NULL FROM dv.quotes WHERE id = pg_temp.id('p1')));
+SELECT pg_temp.put('f2', (api.quote_convert(jsonb_build_object('id', pg_temp.id('p1'), 'payment_method', 'virement')) ->> 'id')::int);
+SELECT pg_temp.ok('nouvelle facture : F-AAAA-0002 (numéro jamais réutilisé), option retenue reprise, virement sans timbre',
+  (SELECT number = 'F-' || pg_temp.y() || '-0002' FROM dv.quotes WHERE id = pg_temp.id('f2'))
+  AND (SELECT o.timbre = 0 AND o.net = 178500 FROM dv.quote_versions v JOIN dv.quote_options o ON o.version_id = v.id WHERE v.quote_id = pg_temp.id('f2')));
+
+-- entreprise incomplète : facture refusée
+SELECT pg_temp.co(1);
+SELECT pg_temp.put('f9', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c1'), 'doc_type', 'facture',
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1000)))))) ->> 'id')::int);
+SELECT pg_temp.fails('facture : adresse de l''entreprise obligatoire avant émission', $$SELECT api.quote_issue(jsonb_build_object('id', pg_temp.id('f9')))$$, 'DV422');
+SELECT api.settings_set('{"company":{"name":"SARL Test Sécurité","rc":"23B0001","nif":"0012345","address":"12 rue Didouche"}}');
+SELECT pg_temp.ok('facture directe : F-AAAA-0001 pour l''entreprise 1, mode de paiement par défaut', (api.quote_issue(jsonb_build_object('id', pg_temp.id('f9'))) ->> 'number') = 'F-' || pg_temp.y() || '-0001'
+  AND (SELECT payment_method = 'virement' FROM dv.quote_versions WHERE quote_id = pg_temp.id('f9')));
+
+-- régime IFU, préfixes, mise en page
+SELECT api.settings_set('{"tva_regime":"ifu","prefix":{"devis":"DV","proforma":"PRO","facture":"FA"}}');
+SELECT pg_temp.ok('IFU : TVA non appliquée même si demandée', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c1'), 'tva_enabled', true,
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1000)))))) #>> '{version,options,0,ttc}')::numeric = 1000);
+SELECT pg_temp.ok('préfixe personnalisé', api.settings_get('{}') #>> '{next_numbers,proforma}' = 'PRO-' || pg_temp.y() || '-0001');
+SELECT api.settings_set('{"tva_regime":"tva"}');
+SELECT pg_temp.fails('préfixe invalide refusé', $$SELECT api.settings_set('{"prefix":{"devis":"d-1","proforma":"P","facture":"F"}}')$$, 'DV422');
+SELECT pg_temp.fails('mise en page : colonne inconnue refusée', $$SELECT api.layout_set('{"doc_type":"devis","layout":{"blocks":[],"columns":[{"id":"hack"}]}}')$$, 'DV422');
+SELECT pg_temp.fails('mise en page : Désignation obligatoire', $$SELECT api.layout_set('{"doc_type":"devis","layout":{"blocks":[],"columns":[{"id":"qty"}]}}')$$, 'DV422');
+SELECT pg_temp.ok('mise en page enregistrée (colonnes déplacées, largeur, colonne ajoutée)', api.layout_set(jsonb_build_object('doc_type', 'devis', 'layout', jsonb_build_object('title', 'BON',
+  'blocks', jsonb_build_array(jsonb_build_object('id', 'header'), jsonb_build_object('id', 'lines'), jsonb_build_object('id', 'text1', 'title', 'Garantie', 'text', '1 an')),
+  'columns', jsonb_build_array(jsonb_build_object('id', 'designation'), jsonb_build_object('id', 'x1', 'label', 'Garantie', 'width', 22), jsonb_build_object('id', 'total', 'width', 35)),
+  'fields', jsonb_build_object('logo', false)))) #>> '{layout,columns,1,label}' = 'Garantie');
+SELECT pg_temp.ok('mise en page par entreprise : l''entreprise 2 garde la sienne', (SELECT count(*) FROM dv.doc_layouts WHERE company_id = 2) = 0);
+SELECT pg_temp.ok('mise en page : retour au modèle par défaut', NOT (api.layout_set('{"doc_type":"devis","reset":true}') ->> 'custom')::boolean);
+SELECT pg_temp.ok('colonne ajoutée : valeur enregistrée sur la ligne', (api.quote_save(jsonb_build_object('client_id', pg_temp.id('c1'),
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'Caméra', 'ref', 'CAM-D4', 'qty', 1, 'price', 10, 'extra', jsonb_build_object('x1', '2 ans', 'zz', 'ignoré')))))))
+  #> '{version,options,0,lines,0}') @> '{"ref":"CAM-D4","extra":{"x1":"2 ans"}}');
+
+-- permissions détaillées et accès aux entreprises
+SELECT api.user_save('{"username":"tech","full_name":"Technicien Deux","password":"Technic2026","perms":{"clients.edit":true}}');
+SELECT api.user_save(jsonb_build_object('username', 'compta2', 'full_name', 'Comptable Deux', 'password', 'Compta2026', 'companies', jsonb_build_array(pg_temp.id('co2')),
+  'perms', '{"facture.edit":true,"pay.record":true,"see.amounts":true,"see.suivi":true,"users.edit":true,"doc.convert":true}'::jsonb));
+SELECT pg_temp.as_user('tech'); SELECT pg_temp.co(NULL);
+SELECT pg_temp.ok('sans « voir les montants » : montants masqués dans la liste', (SELECT bool_and(x -> 'ttc' = 'null'::jsonb) FROM jsonb_array_elements(api.quotes_list('{}') -> 'items') x)
+  AND api.quotes_list('{}') #> '{stats,month_accepted_ttc}' = 'null'::jsonb);
+SELECT pg_temp.ok('sans « voir les montants » : document sans prix', NOT (api.quote_get(jsonb_build_object('id', pg_temp.id('q1'))) #> '{version,options,0}' ? 'ttc')
+  AND NOT (api.quote_get(jsonb_build_object('id', pg_temp.id('q1'))) #> '{version,options,0,lines,0}' ? 'price'));
+SELECT pg_temp.ok('sans « voir les montants » : catalogue sans prix', (SELECT bool_and(x -> 'price' = 'null'::jsonb) FROM jsonb_array_elements(api.catalogue_get('{}') -> 'products') x));
+SELECT pg_temp.fails('technicien : création de devis refusée', $$SELECT api.quote_save(jsonb_build_object('client_id', pg_temp.id('c1'),
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1))))))$$, 'DV403');
+SELECT pg_temp.fails('technicien : suivi refusé', $$SELECT api.suivi_list('{}')$$, 'DV403');
+SELECT pg_temp.ok('technicien : clients autorisés', api.client_save('{"name":"Client du technicien"}') ? 'id');
+SELECT pg_temp.as_user('emp');
+SELECT pg_temp.fails('employé sans « factures » : création refusée', $$SELECT api.quote_save(jsonb_build_object('client_id', pg_temp.id('c1'), 'doc_type', 'facture',
+  'options', jsonb_build_array(jsonb_build_object('lines', jsonb_build_array(jsonb_build_object('name', 'X', 'qty', 1, 'price', 1))))))$$, 'DV403');
+SELECT pg_temp.fails('employé sans « transformer » : refusé', $$SELECT api.quote_convert(jsonb_build_object('id', pg_temp.id('q1')))$$, 'DV403');
+SELECT pg_temp.as_user('compta2'); SELECT pg_temp.co(NULL);
+SELECT pg_temp.ok('accès limité : entreprise 2 seulement', (api.me('{}') ->> 'company_id')::int = pg_temp.id('co2') AND jsonb_array_length(api.me('{}') -> 'companies') = 1);
+SELECT pg_temp.co(1);
+SELECT pg_temp.fails('accès limité : entreprise 1 refusée', $$SELECT api.quotes_list('{}')$$, 'DV403');
+SELECT pg_temp.co(pg_temp.id('co2'));
+SELECT pg_temp.fails('accès limité : document de l''entreprise 1 introuvable', $$SELECT api.quote_get(jsonb_build_object('id', pg_temp.id('q1')))$$, 'DV404');
+SELECT pg_temp.ok('comptable : suivi de l''entreprise 2', jsonb_array_length(api.suivi_list('{"filter":"all"}') -> 'items') = 1);
+SELECT pg_temp.fails('gestion des utilisateurs : nommer un administrateur refusé', $$SELECT api.user_save('{"username":"usr2","full_name":"X Deux","password":"Abcdef123","role":"admin"}')$$, 'DV403');
+SELECT pg_temp.fails('gestion des utilisateurs : donner un droit qu''on n''a pas refusé', $$SELECT api.user_save('{"username":"usr3","full_name":"X Trois","password":"Abcdef123","perms":{"settings.edit":true}}')$$, 'DV403');
+SELECT pg_temp.put('usr4', (api.user_save('{"username":"usr4","full_name":"X Quatre","password":"Abcdef123","perms":{"see.amounts":true}}') ->> 'id')::int);
+SELECT pg_temp.ok('gestion des utilisateurs : nouvel utilisateur limité au même périmètre', (SELECT companies = ARRAY[pg_temp.id('co2')] FROM dv.users WHERE id = pg_temp.id('usr4')));
+SELECT pg_temp.as_user('admin'); SELECT pg_temp.co(NULL);
 
 -- ------------------------------------------------------------------ journal et droits SQL
 SELECT pg_temp.ok('journal alimenté', jsonb_array_length(api.audit_list('{}')) > 20);
